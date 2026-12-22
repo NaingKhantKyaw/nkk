@@ -96,22 +96,6 @@ async def init_db() -> None:
             )
             """
         )
-        await conn.execute(
-            """
-            ALTER TABLE orders
-                ADD COLUMN IF NOT EXISTS customer_id BIGINT,
-                ADD COLUMN IF NOT EXISTS customer_label TEXT,
-                ADD COLUMN IF NOT EXISTS phone TEXT,
-                ADD COLUMN IF NOT EXISTS operator TEXT,
-                ADD COLUMN IF NOT EXISTS plan TEXT,
-                ADD COLUMN IF NOT EXISTS price TEXT,
-                ADD COLUMN IF NOT EXISTS file_id TEXT,
-                ADD COLUMN IF NOT EXISTS file_type TEXT NOT NULL DEFAULT 'photo',
-                ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending',
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            """
-        )
     logger.info("PostgreSQL orders table ready.")
 
 
@@ -151,8 +135,6 @@ async def save_order(
             file_id,
             file_type,
         )
-        if row is None:
-            raise RuntimeError("Failed to insert order into orders table.")
         return int(row["id"])
 
 
@@ -595,4 +577,11 @@ def main() -> None:
     app.add_handler(CommandHandler("packages", packages_command))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
-    app.add_handler(MessageHandler(filters.TEXT & ~filte
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    logger.info("Bot polling started...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
