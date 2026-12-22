@@ -1,11 +1,14 @@
+import html
 import logging
 import os
 from typing import Any
 
 import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
+    ApplicationBuilder,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -19,10 +22,45 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-ADMIN_CHAT_ID = int(os.environ["ADMIN_CHAT_ID"])
-DATABASE_URL = os.environ["DATABASE_URL"]
+# Admin ၏ Telegram Username
+ADMIN_USERNAME = "@nkk63954"
 
+OPERATOR_EMOJIS = {
+    "MPT": "🟨",
+    "ATOM": "🟦",
+    "Mytel": "🟧",
+}
+
+PACKAGES = {
+    "MPT": {
+        "13.3GB+1000onnet+100any": "15,000 Ks",
+        "22.2GB+3000onnet+200any": "25,000 Ks",
+        "26.6GB+4000onnet+300any": "30,000 Ks",
+    },
+    "ATOM": {
+        "24GB+8000min+5000sms": "15,000 Ks",
+        "45GB+14000min+8000sms": "25,000 Ks",
+        "135GB": "30,000 Ks",
+    },
+    "Mytel": {
+        "1GB": "970 Ks",
+        "5GB": "4,700 Ks",
+        "10GB": "8,500 Ks",
+        "15GB": "13,000 Ks",
+        "15GB+8000min+5000sms": "15,000 Ks",
+        "40GB+250onnet+25any": "20,000 Ks",
+        "40GB+14000min+8000sms": "25,000 Ks",
+        "120GB": "30,000 Ks",
+    },
+}
+
+PAYMENT_INFO = """
+💳 <b>ငွေလွှဲရန် အကောင့်များ</b>
+• 🔵 KBZPay: <code>09665639294</code> (Naing Khant Kyaw)
+• 🟡 WavePay: <code>09665639294</code> (Naing Khant Kyaw)
+""".strip()
+
+OPERATOR_LIST = list(PACKAGES.keys())
 db_pool: asyncpg.Pool | None = None
 
 
@@ -34,21 +72,27 @@ def get_pool() -> asyncpg.Pool:
 
 async def init_db() -> None:
     global db_pool
-    db_pool = await asyncpg.create_pool(
-        DATABASE_URL,
-        min_size=1,
-        max_size=5,
-    )
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError("DATABASE_URL environment variable မထည့်ရသေးပါ။")
+
+    db_pool = await asyncpg.create_pool(database_url, min_size=1, max_size=5)
     async with db_pool.acquire() as conn:
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS orders (
                 id SERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                username TEXT,
-                item TEXT NOT NULL,
+                customer_id BIGINT NOT NULL,
+                customer_label TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                plan TEXT NOT NULL,
+                price TEXT NOT NULL,
+                file_id TEXT NOT NULL,
+                file_type TEXT NOT NULL DEFAULT 'photo',
                 status TEXT NOT NULL DEFAULT 'pending',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
@@ -62,18 +106,34 @@ async def close_db() -> None:
         db_pool = None
 
 
-async def create_order(user_id: int, username: str | None, item: str) -> int:
+async def save_order(
+    customer_id: int,
+    customer_label: str,
+    phone: str,
+    operator: str,
+    plan: str,
+    price: str,
+    file_id: str,
+    file_type: str,
+) -> int:
     pool = get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            INSERT INTO orders (user_id, username, item, status)
-            VALUES ($1, $2, $3, 'pending')
+            INSERT INTO orders (
+                customer_id, customer_label, phone, operator, plan, price, file_id, file_type, status
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
             RETURNING id
             """,
-            user_id,
-            username,
-            item,
+            customer_id,
+            customer_label,
+            phone,
+            operator,
+            plan,
+            price,
+            file_id,
+            file_type,
         )
         return int(row["id"])
 
@@ -84,9 +144,9 @@ async def update_order_status(order_id: int, status: str) -> dict[str, Any] | No
         row = await conn.fetchrow(
             """
             UPDATE orders
-            SET status = $1
+            SET status = $1, updated_at = NOW()
             WHERE id = $2
-            RETURNING id, user_id, username, item, status
+            RETURNING id, customer_id, customer_label, phone, operator, plan, price, status
             """,
             status,
             order_id,
@@ -94,157 +154,403 @@ async def update_order_status(order_id: int, status: str) -> dict[str, Any] | No
         return dict(row) if row else None
 
 
-async def get_pending_orders(limit: int = 20) -> list[dict[str, Any]]:
+async def get_order(order_id: int) -> dict[str, Any] | None:
     pool = get_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch(
+        row = await conn.fetchrow(
             """
-            SELECT id, user_id, username, item, status, created_at
+            SELECT id, customer_id, customer_label, phone, operator, plan, price, status
             FROM orders
-            WHERE status = 'pending'
-            ORDER BY id DESC
-            LIMIT $1
+            WHERE id = $1
             """,
-            limit,
+            order_id,
         )
-        return [dict(r) for r in rows]
+        return dict(row) if row else None
 
 
-async def get_user_orders(user_id: int, limit: int = 10) -> list[dict[str, Any]]:
-    pool = get_pool()
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, item, status, created_at
-            FROM orders
-            WHERE user_id = $1
-            ORDER BY id DESC
-            LIMIT $2
-            """,
-            user_id,
-            limit,
-        )
-        return [dict(r) for r in rows]
+def format_operator(operator: str) -> str:
+    emoji = OPERATOR_EMOJIS.get(operator, "")
+    return f"{operator}{emoji}"
 
 
-async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    await update.message.reply_text(
-        "မင်္ဂလာပါ။ Order တင်ချင်ရင် အောက်ကပုံစံအတိုင်း ပို့ပါ:\n"
-        "/order <ပစ္စည်းအမည်/အသေးစိတ်>\n"
-        "ဥပမာ: /order Coffee 2 cups\n\n"
-        "ကိုယ့် order တွေကြည့်ဖို့: /myorders"
-    )
-
-
-async def order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
-
-    item = " ".join(context.args).strip() if context.args else ""
-    if not item:
-        await update.message.reply_text("အသုံးပြုပုံ: /order <ပစ္စည်းအမည်>")
-        return
-
+def format_user(update: Update) -> str:
     user = update.effective_user
-    order_id = await create_order(user.id, user.username, item)
+    if not user:
+        return "Customer"
+    if user.username:
+        return f"@{user.username} (ID: {user.id})"
+    return f"{user.full_name} (ID: {user.id})"
 
-    keyboard = InlineKeyboardMarkup(
+
+def get_admin_chat_id() -> int | None:
+    raw = os.getenv("ADMIN_CHAT_ID", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("ADMIN_CHAT_ID is not a valid integer: %s", raw)
+        return None
+
+
+def admin_approval_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("✅ Approve", callback_data=f"approve:{order_id}"),
-                InlineKeyboardButton("❌ Reject", callback_data=f"reject:{order_id}"),
+                InlineKeyboardButton(
+                    "✅ အတည်ပြုမည်", callback_data=f"admin:approve:{order_id}"
+                ),
+                InlineKeyboardButton(
+                    "❌ ငြင်းပယ်မည်", callback_data=f"admin:reject:{order_id}"
+                ),
             ]
         ]
     )
 
-    user_label = f"@{user.username}" if user.username else str(user.id)
-    await context.bot.send_message(
-        chat_id=ADMIN_CHAT_ID,
-        text=(
-            f"🆕 Order #{order_id}\n"
-            f"User: {user_label} ({user.id})\n"
-            f"Item: {item}\n"
-            f"Status: pending"
-        ),
-        reply_markup=keyboard,
-    )
 
-    await update.message.reply_text(
-        f"✅ Order #{order_id} ကို သိမ်းပြီးပါပြီ (Status: pending)။"
+def phone_confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ မှန်ပါတယ်", callback_data="phone:confirm"),
+                InlineKeyboardButton("✏️ ပြန်ပြင်မယ်", callback_data="phone:edit"),
+            ]
+        ]
     )
 
 
-async def my_orders_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
-
-    rows = await get_user_orders(update.effective_user.id)
-    if not rows:
-        await update.message.reply_text("Order မှတ်တမ်း မရှိသေးပါ။")
-        return
-
-    lines = [f"#{r['id']} | {r['item']} | {r['status']}" for r in rows]
-    await update.message.reply_text("📋 သင့် Order များ:\n" + "\n".join(lines))
+def reorder_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🛒 ထပ်ဝယ်မယ်", callback_data="back:ops")]]
+    )
 
 
-async def pending_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_chat:
-        return
-    if update.effective_chat.id != ADMIN_CHAT_ID:
-        return
-
-    rows = await get_pending_orders()
-    if not rows:
-        await update.message.reply_text("Pending order မရှိပါ။")
-        return
-
-    lines = [
-        f"#{r['id']} | {r['username'] or r['user_id']} | {r['item']}"
-        for r in rows
+def main_menu_keyboard() -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(format_operator(op), callback_data=f"op:{idx}")
+        for idx, op in enumerate(OPERATOR_LIST)
     ]
-    await update.message.reply_text("⏳ Pending Orders:\n" + "\n".join(lines))
+    return InlineKeyboardMarkup([buttons])
 
 
-async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+def packages_keyboard(op_idx: int) -> InlineKeyboardMarkup:
+    operator = OPERATOR_LIST[op_idx]
+    plan_names = list(PACKAGES[operator].keys())
+    rows = []
+
+    for plan_idx, plan_name in enumerate(plan_names):
+        price = PACKAGES[operator][plan_name]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"📦 {plan_name} - {price}",
+                    callback_data=f"pkg:{op_idx}:{plan_idx}",
+                )
+            ]
+        )
+
+    rows.append([InlineKeyboardButton("⬅️ Operator ပြန်ရွေးမယ်", callback_data="back:ops")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await update.message.reply_text(
+            "👋 မင်္ဂလာပါ! Data package မှာယူဖို့ Operator ကို ရွေးပါ 👇",
+            reply_markup=main_menu_keyboard(),
+        )
+
+
+async def packages_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await update.message.reply_text(
+            "📶 Data package စာရင်းကြည့်ရန် Operator ရွေးပါ 👇",
+            reply_markup=main_menu_keyboard(),
+        )
+
+
+async def update_admin_message(query, text: str) -> None:
+    try:
+        if query.message and (query.message.photo or query.message.document):
+            await query.edit_message_caption(
+                caption=text,
+                parse_mode="HTML",
+            )
+        else:
+            await query.edit_message_text(
+                text=text,
+                parse_mode="HTML",
+            )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not query.data:
         return
+    await query.answer()
 
-    if query.message and query.message.chat_id != ADMIN_CHAT_ID:
-        await query.answer("Admin သာ လုပ်ဆောင်နိုင်ပါသည်။", show_alert=True)
+    data = query.data
+    if data == "back:ops":
+        text = "📶 Data package မှာယူဖို့ Operator ကို ရွေးပါ 👇"
+        try:
+            await query.edit_message_text(text, reply_markup=main_menu_keyboard())
+        except BadRequest:
+            if query.message:
+                await query.message.reply_text(text, reply_markup=main_menu_keyboard())
+    elif data.startswith("op:"):
+        op_idx = int(data.split(":", 1)[1])
+        operator = OPERATOR_LIST[op_idx]
+        await query.edit_message_text(
+            f"📡 <b>{html.escape(format_operator(operator))}</b> packages များ 👇",
+            reply_markup=packages_keyboard(op_idx),
+            parse_mode="HTML",
+        )
+    elif data.startswith("pkg:"):
+        _, op_idx_str, plan_idx_str = data.split(":", 2)
+        operator = OPERATOR_LIST[int(op_idx_str)]
+        plan_names = list(PACKAGES[operator].keys())
+        plan_name = plan_names[int(plan_idx_str)]
+        price = PACKAGES[operator][plan_name]
+
+        context.user_data["pending_order"] = {
+            "operator": operator,
+            "plan": plan_name,
+            "price": price,
+            "phone": None,
+            "phone_confirmed": False,
+        }
+        await query.edit_message_text(
+            f"🛍️ <b>ရွေးချယ်ထားသော Package</b>\n"
+            f"• 📡 Operator: <b>{html.escape(format_operator(operator))}</b>\n"
+            f"• 📦 Plan: <code>{html.escape(plan_name)}</code>\n"
+            f"• 💰 ဈေးနှုန်း: <b>{html.escape(price)}</b>\n\n"
+            f"📱 ဒေတာထည့်မယ့် ဖုန်းနံပါတ် (ဥပမာ <code>09xxxxxxxxx</code>) ကို ရိုက်ပို့ပေးပါ။",
+            parse_mode="HTML",
+        )
+    elif data == "phone:confirm":
+        order = context.user_data.get("pending_order")
+        if not order or not order.get("phone"):
+            await query.edit_message_text(
+                "⚠️ ဖုန်းနံပါတ် မတွေ့ပါ။ /start ကို နှိပ်ပြီး ပြန်စတင်ပါ။"
+            )
+            return
+
+        order["phone_confirmed"] = True
+        who = format_user(update)
+        op_label = format_operator(order["operator"])
+        await query.edit_message_text(
+            f"✅ <b>ဖုန်းနံပါတ် အတည်ပြုပြီးပါပြီ</b>\n"
+            f"• 👤 Customer: {html.escape(who)}\n"
+            f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
+            f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>\n\n"
+            f"{PAYMENT_INFO}\n\n"
+            f"🧾 ငွေလွှဲပြီးပါက screenshot (photo/document) ပို့ပေးပါ။",
+            parse_mode="HTML",
+        )
+    elif data == "phone:edit":
+        order = context.user_data.get("pending_order")
+        if not order:
+            await query.edit_message_text(
+                "⚠️ လက်ရှိ မှာယူနေသော order မရှိပါ။ /start ကို နှိပ်ပါ။"
+            )
+            return
+
+        order["phone"] = None
+        order["phone_confirmed"] = False
+        op_label = format_operator(order["operator"])
+        await query.edit_message_text(
+            f"✏️ ဒေတာထည့်မယ့် ဖုန်းနံပါတ် အသစ်ကို ထပ်ရိုက်ပို့ပေးပါ။\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
+            f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
+            parse_mode="HTML",
+        )
+    elif data.startswith("admin:"):
+        _, action, raw_order_id = data.split(":", 2)
+        order_id = int(raw_order_id)
+
+        existing = await get_order(order_id)
+        if not existing:
+            await query.answer("Order မတွေ့ပါ။", show_alert=True)
+            return
+
+        if existing["status"] != "pending":
+            await query.answer(
+                f"ဒီ Order #{order_id} က {existing['status']} ဖြစ်ပြီးသားပါ။",
+                show_alert=True,
+            )
+            return
+
+        new_status = "approved" if action == "approve" else "rejected"
+        order_info = await update_order_status(order_id, new_status)
+        if not order_info:
+            await query.answer("Order update မအောင်မြင်ပါ။", show_alert=True)
+            return
+
+        admin_handle = ADMIN_USERNAME.strip()
+        if admin_handle and not admin_handle.startswith("@"):
+            admin_handle = f"@{admin_handle}"
+
+        reply_markup = None
+        if action == "approve":
+            status_header = f"✅ <b>Order #{order_id} ကို အတည်ပြုပြီးပါပြီ</b>"
+            customer_reply = (
+                f"🎉✅ <b>သင့် Order #{order_id} ကို အတည်ပြုပြီးပါပြီ</b>\n"
+                "📲 မကြာခင် Data ထည့်ပေးပါမည်။"
+            )
+            reply_markup = reorder_keyboard()
+        else:
+            status_header = f"❌ <b>Order #{order_id} ကို ငြင်းပယ်လိုက်ပါပြီ</b>"
+            customer_reply = (
+                f"❌ <b>သင့် Order #{order_id} အား ငြင်းပယ်လိုက်ပါသည်</b>\n"
+                f"💬 အဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: {html.escape(admin_handle)}"
+            )
+
+        op_label = format_operator(order_info.get("operator", "N/A"))
+        new_text = (
+            f"{status_header}\n"
+            f"• 👤 Customer: {html.escape(order_info.get('customer_label', 'Customer'))}\n"
+            f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order_info.get('phone', 'N/A'))}</code>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
+            f"• 📦 Plan: <code>{html.escape(order_info.get('plan', 'N/A'))}</code>\n"
+            f"• 💰 ဈေးနှုန်း: <b>{html.escape(order_info.get('price', 'N/A'))}</b>"
+        )
+
+        try:
+            await update_admin_message(query, new_text)
+            await context.bot.send_message(
+                chat_id=int(order_info["customer_id"]),
+                text=customer_reply,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+        except Exception as exc:
+            logger.error("Admin approval action failed: %s", exc)
+
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.text:
         return
 
-    action, raw_id = query.data.split(":", 1)
-    order_id = int(raw_id)
-    new_status = "approved" if action == "approve" else "rejected"
+    text = update.message.text.strip()
+    order = context.user_data.get("pending_order")
 
-    order = await update_order_status(order_id, new_status)
-    if not order:
-        await query.answer("Order မတွေ့ပါ။", show_alert=True)
+    if order:
+        order["phone"] = text
+        order["phone_confirmed"] = False
+        op_label = format_operator(order["operator"])
+
+        await update.message.reply_text(
+            f"📱 <b>ဒေတာထည့်မယ့် ဖုန်းနံပါတ်ကို ပြန်စစ်ပေးပါ</b> 👇\n"
+            f"• 📞 ဖုန်းနံပါတ်: <code>{html.escape(text)}</code>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
+            f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
+            reply_markup=phone_confirm_keyboard(),
+            parse_mode="HTML",
+        )
+    else:
+        await update.message.reply_text(
+            "🛒 Package မှာယူဖို့ /packages သို့မဟုတ် /start ကို နှိပ်ပါ။"
+        )
+
+
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_user:
         return
 
-    await query.answer(f"Order #{order_id} -> {new_status}")
+    admin_id = get_admin_chat_id()
+    if not admin_id:
+        await update.message.reply_text(
+            "🧾 Screenshot လက်ခံရရှိပါပြီ။ (Admin chat ID မထည့်ရသေးပါ။)"
+        )
+        return
 
-    old_text = query.message.text if query.message else f"Order #{order_id}"
-    updated_text = old_text.replace("Status: pending", f"Status: {new_status}")
-    if query.message:
-        await query.edit_message_text(text=updated_text)
+    order = context.user_data.get("pending_order")
+    who = format_user(update)
+    customer_id = update.effective_user.id
+
+    if not order or not order.get("phone"):
+        await update.message.reply_text(
+            "⚠️ ကျေးဇူးပြု၍ ဖုန်းနံပါတ်အရင် ရိုက်ပို့ပေးပြီးမှ screenshot ပို့ပေးပါ။"
+        )
+        return
+
+    if not order.get("phone_confirmed"):
+        await update.message.reply_text(
+            f"⚠️ ဖုန်းနံပါတ် <code>{html.escape(order['phone'])}</code> မှန်မမှန် အောက်ပါခလုတ်ဖြင့် အရင်အတည်ပြုပေးပါ။",
+            reply_markup=phone_confirm_keyboard(),
+            parse_mode="HTML",
+        )
+        return
+
+    if update.message.photo:
+        file_id = update.message.photo[-1].file_id
+        file_type = "photo"
+    elif update.message.document:
+        file_id = update.message.document.file_id
+        file_type = "document"
+    else:
+        await update.message.reply_text(
+            "⚠️ ပုံကို ဖတ်မရပါ။ ပုံမှန် Photo အဖြစ် ထပ်ပို့ကြည့်ပါ။"
+        )
+        return
+
+    order_id = await save_order(
+        customer_id=customer_id,
+        customer_label=who,
+        phone=order["phone"],
+        operator=order["operator"],
+        plan=order["plan"],
+        price=order["price"],
+        file_id=file_id,
+        file_type=file_type,
+    )
+
+    op_label = format_operator(order["operator"])
+    caption = (
+        f"🆕🧾 <b>Order #{order_id} &amp; ငွေလွှဲ Screenshot အသစ်</b>\n"
+        f"• 👤 Customer: {html.escape(who)}\n"
+        f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
+        f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
+        f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
+        f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>"
+    )
 
     try:
-        await context.bot.send_message(
-            chat_id=order["user_id"],
-            text=f"📢 သင့် Order #{order_id} ({order['item']}) ကို {new_status} လုပ်လိုက်ပါပြီ။",
+        if file_type == "photo":
+            await context.bot.send_photo(
+                chat_id=admin_id,
+                photo=file_id,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=admin_approval_keyboard(order_id),
+            )
+        else:
+            await context.bot.send_document(
+                chat_id=admin_id,
+                document=file_id,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=admin_approval_keyboard(order_id),
+            )
+
+        context.user_data.pop("pending_order", None)
+        await update.message.reply_text(
+            f"✅⏳ Order #{order_id} နှင့် ငွေလွှဲ screenshot ကို Admin ဆီ ပို့ပြီးပါပြီ။ Admin အတည်ပြုပေးသည်အထိ ခေတ္တစောင့်ပေးပါ။"
         )
     except Exception as exc:
-        logger.warning("Failed to notify user %s: %s", order["user_id"], exc)
-
-
-async def fallback_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    await update.message.reply_text("Order တင်ရန် `/order <item>` ကို သုံးပါ။")
+        await update_order_status(order_id, "failed")
+        logger.error("Failed to send order #%s with slip: %s", order_id, exc)
+        await update.message.reply_text(
+            f"⚠️ Admin ဆီ ပို့မရပါ: <code>{html.escape(str(exc))}</code>",
+            parse_mode="HTML",
+        )
 
 
 async def post_init(application: Application) -> None:
@@ -256,20 +562,22 @@ async def post_shutdown(application: Application) -> None:
 
 
 def main() -> None:
+    token = os.getenv("BOT_TOKEN")
+    if not token:
+        raise RuntimeError("BOT_TOKEN environment variable မထည့်ရသေးပါ။")
+
     app = (
-        Application.builder()
-        .token(BOT_TOKEN)
+        ApplicationBuilder()
+        .token(token)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
     )
-
-    app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CommandHandler("order", order_cmd))
-    app.add_handler(CommandHandler("myorders", my_orders_cmd))
-    app.add_handler(CommandHandler("pending", pending_cmd))
-    app.add_handler(CallbackQueryHandler(handle_callback))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, fallback_text))
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("packages", packages_command))
+    app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
     logger.info("Bot polling started...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
