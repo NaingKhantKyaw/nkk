@@ -49,6 +49,26 @@ PAYMENT_INFO = """
 OPERATOR_LIST = list(PACKAGES.keys())
 
 
+def format_user(update: Update) -> str:
+    user = update.effective_user
+    if not user:
+        return "Customer"
+    if user.username:
+        return f"@{user.username} (ID: {user.id})"
+    return f"{user.full_name} (ID: {user.id})"
+
+
+def get_admin_chat_id() -> int | None:
+    raw = os.getenv("ADMIN_CHAT_ID", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("ADMIN_CHAT_ID is not a valid integer: %s", raw)
+        return None
+
+
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         InlineKeyboardButton(op, callback_data=f"op:{idx}")
@@ -120,7 +140,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         plan_name = plan_names[int(plan_idx_str)]
         price = PACKAGES[operator][plan_name]
 
-        context.user_data["selected_pkg"] = (operator, plan_name, price)
+        context.user_data["pending_order"] = {
+            "operator": operator,
+            "plan": plan_name,
+            "price": price,
+            "phone": None,
+        }
         await query.edit_message_text(
             f"ရွေးချယ်ထားသော Package:\n"
             f"• Operator: <b>{html.escape(operator)}</b>\n"
@@ -135,33 +160,88 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.text:
         return
 
-    phone = update.message.text.strip()
-    selected = context.user_data.get("selected_pkg")
+    text = update.message.text.strip()
+    order = context.user_data.get("pending_order")
 
-    if selected:
-        operator, plan_name, price = selected
-        user = update.effective_user
-        username = (
-            f"@{user.username}"
-            if user and user.username
-            else (user.full_name if user else "Customer")
-        )
-        context.user_data.pop("selected_pkg", None)
+    if order and not order.get("phone"):
+        order["phone"] = text
+        who = format_user(update)
+
+        admin_id = get_admin_chat_id()
+        if admin_id:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        f"🆕 <b>Order အသစ်ဝင်လာသည် (Slip စောင့်ဆဲ)</b>\n"
+                        f"• Customer: {html.escape(who)}\n"
+                        f"• ဖုန်းနံပါတ်: <code>{html.escape(text)}</code>\n"
+                        f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
+                        f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
+                        f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>"
+                    ),
+                    parse_mode="HTML",
+                )
+            except Exception as exc:
+                logger.error("Failed to send admin order alert: %s", exc)
 
         await update.message.reply_text(
             f"✅ Order လက်ခံရရှိပါပြီ\n"
-            f"• Customer: {html.escape(username)}\n"
-            f"• ဖုန်းနံပါတ်: <code>{html.escape(phone)}</code>\n"
-            f"• Operator: <b>{html.escape(operator)}</b>\n"
-            f"• Plan: <code>{html.escape(plan_name)}</code>\n"
-            f"• ဈေးနှုန်း: <b>{html.escape(price)}</b>\n\n"
+            f"• Customer: {html.escape(who)}\n"
+            f"• ဖုန်းနံပါတ်: <code>{html.escape(text)}</code>\n"
+            f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>\n\n"
             f"{PAYMENT_INFO}\n\n"
-            f"ငွေလွှဲပြီးပါက screenshot ပို့ပေးပါ။",
+            f"ငွေလွှဲပြီးပါက screenshot (photo) ပို့ပေးပါ။",
             parse_mode="HTML",
         )
     else:
         await update.message.reply_text(
             "Package မှာယူဖို့ /packages သို့မဟုတ် /start ကို နှိပ်ပါ။"
+        )
+
+
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.photo:
+        return
+
+    admin_id = get_admin_chat_id()
+    if not admin_id:
+        await update.message.reply_text(
+            "Screenshot လက်ခံရရှိပါပြီ။ (Admin chat ID မထည့်ရသေး၍ auto-forward မလုပ်နိုင်သေးပါ။)"
+        )
+        return
+
+    order = context.user_data.get("pending_order")
+    who = format_user(update)
+
+    if order and order.get("phone"):
+        caption = (
+            f"💸 <b>ငွေလွှဲ Screenshot ရောက်ရှိ</b>\n"
+            f"• Customer: {html.escape(who)}\n"
+            f"• ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
+            f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>"
+        )
+        context.user_data.pop("pending_order", None)
+    else:
+        caption = f"💸 <b>ငွေလွှဲ Screenshot ရောက်ရှိ</b>\n• Customer: {html.escape(who)}"
+
+    try:
+        await update.message.copy_to(
+            chat_id=admin_id,
+            caption=caption,
+            parse_mode="HTML",
+        )
+        await update.message.reply_text(
+            "✅ ငွေလွှဲ screenshot ကို Admin ဆီ ပို့ပြီးပါပြီ။ အတည်ပြုပြီးတာနဲ့ Data ထည့်ပေးပါမယ်။"
+        )
+    except Exception as exc:
+        logger.error("Failed to forward slip to admin: %s", exc)
+        await update.message.reply_text(
+            "⚠️ Screenshot ကို Admin ဆီ ပို့ရာမှာ ခေတ္တအခက်အခဲရှိနေပါတယ်။ ထပ်ပို့ကြည့်ပါ။"
         )
 
 
@@ -174,6 +254,7 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("packages", packages_command))
     app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
     logger.info("Bot polling started...")
