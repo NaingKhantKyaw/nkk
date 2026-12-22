@@ -271,7 +271,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             status_header = "❌ <b>ဤအော်ဒါကို ငြင်းပယ်လိုက်ပါပြီ</b>"
             customer_reply = (
                 "❌ <b>သင့်အော်ဒါအား ငြင်းပယ်လိုက်ပါသည်</b>\n"
-                f"အဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: <code>{html.escape(admin_handle)}</code>"
+                f"အဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: {html.escape(admin_handle)}"
             )
 
         if order_info:
