@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 # Admin ၏ Telegram Username
 ADMIN_USERNAME = "@nkk63954"
 
+OPERATOR_EMOJIS = {
+    "MPT": "🟨",
+    "ATOM": "🟦",
+    "Mytel": "🟧",
+}
+
 PACKAGES = {
     "MPT": {
         "13.3GB+1000onnet+100any": "15,000 Ks",
@@ -52,6 +58,11 @@ PAYMENT_INFO = """
 
 OPERATOR_LIST = list(PACKAGES.keys())
 ACTIVE_ORDERS: dict[int, dict] = {}
+
+
+def format_operator(operator: str) -> str:
+    emoji = OPERATOR_EMOJIS.get(operator, "")
+    return f"{operator}{emoji}"
 
 
 def format_user(update: Update) -> str:
@@ -108,7 +119,7 @@ def reorder_keyboard() -> InlineKeyboardMarkup:
 
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     buttons = [
-        InlineKeyboardButton(f"📡 {op}", callback_data=f"op:{idx}")
+        InlineKeyboardButton(format_operator(op), callback_data=f"op:{idx}")
         for idx, op in enumerate(OPERATOR_LIST)
     ]
     return InlineKeyboardMarkup([buttons])
@@ -185,7 +196,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         op_idx = int(data.split(":", 1)[1])
         operator = OPERATOR_LIST[op_idx]
         await query.edit_message_text(
-            f"📡 <b>{html.escape(operator)}</b> packages များ 👇",
+            f"📡 <b>{html.escape(format_operator(operator))}</b> packages များ 👇",
             reply_markup=packages_keyboard(op_idx),
             parse_mode="HTML",
         )
@@ -205,7 +216,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         }
         await query.edit_message_text(
             f"🛍️ <b>ရွေးချယ်ထားသော Package</b>\n"
-            f"• 📡 Operator: <b>{html.escape(operator)}</b>\n"
+            f"• 📡 Operator: <b>{html.escape(format_operator(operator))}</b>\n"
             f"• 📦 Plan: <code>{html.escape(plan_name)}</code>\n"
             f"• 💰 ဈေးနှုန်း: <b>{html.escape(price)}</b>\n\n"
             f"📱 ဒေတာထည့်မယ့် ဖုန်းနံပါတ် (ဥပမာ <code>09xxxxxxxxx</code>) ကို ရိုက်ပို့ပေးပါ။",
@@ -221,11 +232,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         order["phone_confirmed"] = True
         who = format_user(update)
+        op_label = format_operator(order["operator"])
         await query.edit_message_text(
             f"✅ <b>ဖုန်းနံပါတ် အတည်ပြုပြီးပါပြီ</b>\n"
             f"• 👤 Customer: {html.escape(who)}\n"
             f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
-            f"• 📡 Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
             f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
             f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>\n\n"
             f"{PAYMENT_INFO}\n\n"
@@ -242,9 +254,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         order["phone"] = None
         order["phone_confirmed"] = False
+        op_label = format_operator(order["operator"])
         await query.edit_message_text(
             f"✏️ ဒေတာထည့်မယ့် ဖုန်းနံပါတ် အသစ်ကို ထပ်ရိုက်ပို့ပေးပါ။\n"
-            f"• 📡 Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
             f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
             f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
             parse_mode="HTML",
@@ -275,11 +288,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
 
         if order_info:
+            op_label = format_operator(order_info.get("operator", "N/A"))
             new_text = (
                 f"{status_header}\n"
                 f"• 👤 Customer: {html.escape(order_info.get('user', 'Customer'))}\n"
                 f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order_info.get('phone', 'N/A'))}</code>\n"
-                f"• 📡 Operator: <b>{html.escape(order_info.get('operator', 'N/A'))}</b>\n"
+                f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
                 f"• 📦 Plan: <code>{html.escape(order_info.get('plan', 'N/A'))}</code>\n"
                 f"• 💰 ဈေးနှုန်း: <b>{html.escape(order_info.get('price', 'N/A'))}</b>"
             )
@@ -308,11 +322,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if order:
         order["phone"] = text
         order["phone_confirmed"] = False
+        op_label = format_operator(order["operator"])
 
         await update.message.reply_text(
             f"📱 <b>ဒေတာထည့်မယ့် ဖုန်းနံပါတ်ကို ပြန်စစ်ပေးပါ</b> 👇\n"
             f"• 📞 ဖုန်းနံပါတ်: <code>{html.escape(text)}</code>\n"
-            f"• 📡 Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
             f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
             f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
             reply_markup=phone_confirm_keyboard(),
@@ -353,11 +368,12 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
+    op_label = format_operator(order["operator"])
     caption = (
         f"🆕🧾 <b>Order & ငွေလွှဲ Screenshot အသစ်</b>\n"
         f"• 👤 Customer: {html.escape(who)}\n"
         f"• 📱 ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
-        f"• 📡 Operator: <b>{html.escape(order['operator'])}</b>\n"
+        f"• 📡 Operator: <b>{html.escape(op_label)}</b>\n"
         f"• 📦 Plan: <code>{html.escape(order['plan'])}</code>\n"
         f"• 💰 ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>"
     )
