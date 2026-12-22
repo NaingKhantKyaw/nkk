@@ -1,3 +1,2 @@
-python-telegram-bot==21.10
-asyncpg
-
+python-telegram-bot>=21.0
+asyncpg>=0.29.0
