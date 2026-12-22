@@ -18,7 +18,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Admin ၏ Telegram Username ကို ကိုယ့် username နဲ့ ပြောင်းထည့်ပါ (ဥပမာ: @NaingKhantKyaw)
+# Admin ၏ Telegram Username
 ADMIN_USERNAME = "@nkk63954"
 
 PACKAGES = {
@@ -86,6 +86,23 @@ def admin_approval_keyboard(user_id: int) -> InlineKeyboardMarkup:
                 ),
             ]
         ]
+    )
+
+
+def phone_confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ မှန်ပါတယ်", callback_data="phone:confirm"),
+                InlineKeyboardButton("✏️ ပြန်ပြင်မယ်", callback_data="phone:edit"),
+            ]
+        ]
+    )
+
+
+def reorder_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🛒 ထပ်ဝယ်မယ်", callback_data="back:ops")]]
     )
 
 
@@ -158,10 +175,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     data = query.data
     if data == "back:ops":
-        await query.edit_message_text(
-            "Data package မှာယူဖို့ Operator ကို ရွေးပါ—",
-            reply_markup=main_menu_keyboard(),
-        )
+        text = "Data package မှာယူဖို့ Operator ကို ရွေးပါ—"
+        try:
+            await query.edit_message_text(text, reply_markup=main_menu_keyboard())
+        except BadRequest:
+            if query.message:
+                await query.message.reply_text(text, reply_markup=main_menu_keyboard())
     elif data.startswith("op:"):
         op_idx = int(data.split(":", 1)[1])
         operator = OPERATOR_LIST[op_idx]
@@ -182,6 +201,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "plan": plan_name,
             "price": price,
             "phone": None,
+            "phone_confirmed": False,
         }
         await query.edit_message_text(
             f"ရွေးချယ်ထားသော Package:\n"
@@ -189,6 +209,44 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"• Plan: <code>{html.escape(plan_name)}</code>\n"
             f"• ဈေးနှုန်း: <b>{html.escape(price)}</b>\n\n"
             f"ဖုန်းနံပါတ် (ဥပမာ <code>09xxxxxxxxx</code>) ကို ရိုက်ပို့ပေးပါ။",
+            parse_mode="HTML",
+        )
+    elif data == "phone:confirm":
+        order = context.user_data.get("pending_order")
+        if not order or not order.get("phone"):
+            await query.edit_message_text(
+                "⚠️ ဖုန်းနံပါတ် မတွေ့ပါ။ /start ကို နှိပ်ပြီး ပြန်စတင်ပါ။"
+            )
+            return
+
+        order["phone_confirmed"] = True
+        who = format_user(update)
+        await query.edit_message_text(
+            f"✅ ဖုန်းနံပါတ် အတည်ပြုပြီးပါပြီ\n"
+            f"• Customer: {html.escape(who)}\n"
+            f"• ဖုန်းနံပါတ်: <code>{html.escape(order['phone'])}</code>\n"
+            f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>\n\n"
+            f"{PAYMENT_INFO}\n\n"
+            f"ငွေလွှဲပြီးပါက screenshot (photo/document) ပို့ပေးပါ။",
+            parse_mode="HTML",
+        )
+    elif data == "phone:edit":
+        order = context.user_data.get("pending_order")
+        if not order:
+            await query.edit_message_text(
+                "⚠️ လက်ရှိ မှာယူနေသော order မရှိပါ။ /start ကို နှိပ်ပါ။"
+            )
+            return
+
+        order["phone"] = None
+        order["phone_confirmed"] = False
+        await query.edit_message_text(
+            f"✏️ ဒေတာထည့်မယ့် ဖုန်းနံပါတ် အသစ်ကို ထပ်ရိုက်ပို့ပေးပါ။\n"
+            f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
+            f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
+            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
             parse_mode="HTML",
         )
     elif data.startswith("admin:"):
@@ -201,22 +259,19 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if admin_handle and not admin_handle.startswith("@"):
             admin_handle = f"@{admin_handle}"
 
+        reply_markup = None
         if action == "approve":
             status_header = "✅ <b>ဤအော်ဒါကို အတည်ပြုပြီးပါပြီ</b>"
             customer_reply = (
                 "✅ <b>သင့်အော်ဒါကို အတည်ပြုပြီးပါပြီ</b>\n"
                 "မကြာခင် Data ထည့်ပေးပါမည်။"
             )
+            reply_markup = reorder_keyboard()
         else:
             status_header = "❌ <b>ဤအော်ဒါကို ငြင်းပယ်လိုက်ပါပြီ</b>"
-            contact_line = (
-                f"\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: {html.escape(admin_handle)}"
-                if admin_handle and admin_handle != "@yourusername"
-                else "\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ပါ။"
-            )
             customer_reply = (
-                "❌ <b>သင့်အော်ဒါအား ငြင်းပယ်လိုက်ပါသည်</b>"
-                f"{contact_line}"
+                "❌ <b>သင့်အော်ဒါအား ငြင်းပယ်လိုက်ပါသည်</b>\n"
+                f"အဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: <code>{html.escape(admin_handle)}</code>"
             )
 
         if order_info:
@@ -237,6 +292,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=customer_id,
                 text=customer_reply,
                 parse_mode="HTML",
+                reply_markup=reply_markup,
             )
         except Exception as exc:
             logger.error("Admin approval action failed: %s", exc)
@@ -251,17 +307,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if order:
         order["phone"] = text
-        who = format_user(update)
+        order["phone_confirmed"] = False
 
         await update.message.reply_text(
-            f"✅ ဖုန်းနံပါတ် မှတ်သားပြီးပါပြီ\n"
-            f"• Customer: {html.escape(who)}\n"
+            f"📱 ဒေတာထည့်မယ့် ဖုန်းနံပါတ်ကို ပြန်စစ်ပေးပါ—\n"
             f"• ဖုန်းနံပါတ်: <code>{html.escape(text)}</code>\n"
             f"• Operator: <b>{html.escape(order['operator'])}</b>\n"
             f"• Plan: <code>{html.escape(order['plan'])}</code>\n"
-            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>\n\n"
-            f"{PAYMENT_INFO}\n\n"
-            f"ငွေလွှဲပြီးပါက screenshot (photo/document) ပို့ပေးပါ။",
+            f"• ဈေးနှုန်း: <b>{html.escape(order['price'])}</b>",
+            reply_markup=phone_confirm_keyboard(),
             parse_mode="HTML",
         )
     else:
@@ -288,6 +342,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not order or not order.get("phone"):
         await update.message.reply_text(
             "⚠️ ကျေးဇူးပြု၍ ဖုန်းနံပါတ်အရင် ရိုက်ပို့ပေးပြီးမှ screenshot ပို့ပေးပါ။"
+        )
+        return
+
+    if not order.get("phone_confirmed"):
+        await update.message.reply_text(
+            f"⚠️ ဖုန်းနံပါတ် <code>{html.escape(order['phone'])}</code> မှန်မမှန် အောက်ပါခလုတ်ဖြင့် အရင်အတည်ပြုပေးပါ။",
+            reply_markup=phone_confirm_keyboard(),
+            parse_mode="HTML",
         )
         return
 
