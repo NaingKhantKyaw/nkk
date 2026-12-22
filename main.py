@@ -210,7 +210,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             status_header = "❌ <b>ဤအော်ဒါကို ငြင်းပယ်လိုက်ပါပြီ</b>"
             contact_line = (
-                f"\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: <code>{html.escape(admin_handle)}</code>"
+                f"\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: {html.escape(admin_handle)}"
                 if admin_handle and admin_handle != "@yourusername"
                 else "\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ပါ။"
             )
