@@ -18,7 +18,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Admin ၏ Telegram Username ကို ဤနေရာတွင် ထည့်ပါ (ဥပမာ: @yourusername)
-ADMIN_USERNAME = "@yourusername"
+ADMIN_USERNAME = "@nkk63954"
 
 PACKAGES = {
     "MPT": {
