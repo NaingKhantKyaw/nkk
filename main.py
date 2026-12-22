@@ -203,7 +203,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.message.photo:
+    if not update.message:
         return
 
     admin_id = get_admin_chat_id()
@@ -230,18 +230,33 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         caption = f"💸 <b>ငွေလွှဲ Screenshot ရောက်ရှိ</b>\n• Customer: {html.escape(who)}"
 
     try:
-        await update.message.copy_to(
-            chat_id=admin_id,
-            caption=caption,
-            parse_mode="HTML",
-        )
+        if update.message.photo:
+            photo_id = update.message.photo[-1].file_id
+            await context.bot.send_photo(
+                chat_id=admin_id,
+                photo=photo_id,
+                caption=caption,
+                parse_mode="HTML",
+            )
+        elif update.message.document:
+            await context.bot.send_document(
+                chat_id=admin_id,
+                document=update.message.document.file_id,
+                caption=caption,
+                parse_mode="HTML",
+            )
+        else:
+            await update.message.reply_text("⚠️ ပုံဖိုင်ကို ဖတ်မရပါ။ Photo အဖြစ် ထပ်ပို့ကြည့်ပါ။")
+            return
+
         await update.message.reply_text(
             "✅ ငွေလွှဲ screenshot ကို Admin ဆီ ပို့ပြီးပါပြီ။ အတည်ပြုပြီးတာနဲ့ Data ထည့်ပေးပါမယ်။"
         )
     except Exception as exc:
-        logger.error("Failed to forward slip to admin: %s", exc)
+        logger.error("Failed to send slip to admin: %s", exc)
         await update.message.reply_text(
-            "⚠️ Screenshot ကို Admin ဆီ ပို့ရာမှာ ခေတ္တအခက်အခဲရှိနေပါတယ်။ ထပ်ပို့ကြည့်ပါ။"
+            f"⚠️ Admin ဆီ ပုံပို့မရပါ: <code>{html.escape(str(exc))}</code>",
+            parse_mode="HTML",
         )
 
 
