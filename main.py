@@ -2,6 +2,7 @@ import html
 import logging
 import os
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
@@ -17,7 +18,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Admin ၏ Telegram Username ကို ဤနေရာတွင် ထည့်ပါ (ဥပမာ: @yourusername)
+# Admin ၏ Telegram Username ကို ကိုယ့် username နဲ့ ပြောင်းထည့်ပါ (ဥပမာ: @NaingKhantKyaw)
 ADMIN_USERNAME = "@nkk63954"
 
 PACKAGES = {
@@ -58,8 +59,8 @@ def format_user(update: Update) -> str:
     if not user:
         return "Customer"
     if user.username:
-        return f"@{user.username}"
-    return user.full_name
+        return f"@{user.username} (ID: {user.id})"
+    return f"{user.full_name} (ID: {user.id})"
 
 
 def get_admin_chat_id() -> int | None:
@@ -132,6 +133,23 @@ async def packages_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
 
 
+async def update_admin_message(query, text: str) -> None:
+    try:
+        if query.message and (query.message.photo or query.message.document):
+            await query.edit_message_caption(
+                caption=text,
+                parse_mode="HTML",
+            )
+        else:
+            await query.edit_message_text(
+                text=text,
+                parse_mode="HTML",
+            )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not query.data:
@@ -179,33 +197,46 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         customer_id = int(parts[2])
         order_info = ACTIVE_ORDERS.pop(customer_id, None)
 
+        admin_handle = ADMIN_USERNAME.strip()
+        if admin_handle and not admin_handle.startswith("@"):
+            admin_handle = f"@{admin_handle}"
+
         if action == "approve":
-            new_text = "✅ <b>ဤအော်ဒါကို အတည်ပြုပြီးပါပြီ</b>"
-            customer_reply = "✅ သင့်အော်ဒါကို **အတည်ပြုပြီးပါပြီ**။ မကြာခင် Data ထည့်ပေးပါမည်။"
-        else:
-            new_text = "ဤအော်ဒါကို ငြင်းပယ်လိုက်ပါပြီ</b>"
+            status_header = "✅ <b>ဤအော်ဒါကို အတည်ပြုပြီးပါပြီ</b>"
             customer_reply = (
-                f"❌ သင့်အော်ဒါအား **ငြင်းပယ်လိုက်ပါသည်**။\n"
-                f"အဆင်မပြေမှုများရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: {ADMIN_USERNAME}"
+                "✅ <b>သင့်အော်ဒါကို အတည်ပြုပြီးပါပြီ</b>\n"
+                "မကြာခင် Data ထည့်ပေးပါမည်။"
+            )
+        else:
+            status_header = "❌ <b>ဤအော်ဒါကို ငြင်းပယ်လိုက်ပါပြီ</b>"
+            contact_line = (
+                f"\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်: <code>{html.escape(admin_handle)}</code>"
+                if admin_handle and admin_handle != "@yourusername"
+                else "\nအဆင်မပြေမှုရှိပါက Admin ထံ တိုက်ရိုက်ဆက်သွယ်ပါ။"
+            )
+            customer_reply = (
+                "❌ <b>သင့်အော်ဒါအား ငြင်းပယ်လိုက်ပါသည်</b>"
+                f"{contact_line}"
             )
 
         if order_info:
-            new_text += (
-                f"\n• Customer: {html.escape(order_info.get('user', 'Customer'))}\n"
+            new_text = (
+                f"{status_header}\n"
+                f"• Customer: {html.escape(order_info.get('user', 'Customer'))}\n"
                 f"• ဖုန်းနံပါတ်: <code>{html.escape(order_info.get('phone', 'N/A'))}</code>\n"
                 f"• Operator: <b>{html.escape(order_info.get('operator', 'N/A'))}</b>\n"
-                f"• Plan: <code>{html.escape(order_info.get('plan', 'N/A'))}</code>"
+                f"• Plan: <code>{html.escape(order_info.get('plan', 'N/A'))}</code>\n"
+                f"• ဈေးနှုန်း: <b>{html.escape(order_info.get('price', 'N/A'))}</b>"
             )
+        else:
+            new_text = status_header
 
         try:
-            await query.edit_message_text(
-                new_text,
-                parse_mode="HTML",
-            )
+            await update_admin_message(query, new_text)
             await context.bot.send_message(
                 chat_id=customer_id,
                 text=customer_reply,
-                parse_mode="Markdown",
+                parse_mode="HTML",
             )
         except Exception as exc:
             logger.error("Admin approval action failed: %s", exc)
@@ -274,6 +305,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "phone": order["phone"],
         "operator": order["operator"],
         "plan": order["plan"],
+        "price": order["price"],
     }
 
     try:
