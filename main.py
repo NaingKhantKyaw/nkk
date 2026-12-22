@@ -217,7 +217,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         reply_markup = None
         if action == "approve":
             status_header = f"✅ <b>Order #{order_id} ကို အတည်ပြုပြီးပါပြီ</b>"
-            customer_reply = f"🎉✅ <b>သင့် Order #{order_id} ကို အတည်ပြုပြီးပါပြီ</b>\n📲 မကြာခင် Data ထည့်ပေးပါမည်။"
+            customer_reply = f"🎉✅ <b>သင့် Order #{order_id} ကို အတည်ပြုပြီးပါပြီ</b>\n📲 သင့်ဖုန်းဆီသို့ Data ထည့်ပေးပြီးပါပီ🎉"
             reply_markup = reorder_keyboard()
         else:
             status_header = f"❌ <b>Order #{order_id} ကို ငြင်းပယ်လိုက်ပါပြီ</b>"
